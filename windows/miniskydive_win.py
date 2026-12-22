@@ -327,10 +327,11 @@ class MiniSkydiveWindowsClient:
         self.task_active = False
         self.status_label = "Connecting"
         self.executor = WindowsExecutor(coord_space="pixel")
+        self.executor.pointer_observer = lambda x, y: self.ui_queue.put(("pointer_sample", (x, y)))
 
         _, _, self.screen_w, self.screen_h = get_windows_primary_bounds()
         self.root = self.tk.Tk()
-        self.root.title("MiniSkydive")
+        self.root.title("小李智能助手 · MiniSkydive")
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
         self.root.configure(bg="#111622")
@@ -349,6 +350,9 @@ class MiniSkydiveWindowsClient:
         self._cursor_target: tuple[float, float] = self._cursor_pos
         self._cursor_verb: str = "move"
         self._cursor_expiry: float = 0.0
+        self._trace_rows: list[str] = []
+        self._trace_ids: list[int] = []
+        self._last_pointer_sample: tuple[int, int] | None = None
 
     def _sp(self, px: int) -> int:
         return max(1, int(round(px * self.dpi_scale)))
@@ -378,7 +382,7 @@ class MiniSkydiveWindowsClient:
         self.dot_lbl.bind("<ButtonPress-1>", self._on_drag_start)
         self.dot_lbl.bind("<B1-Motion>", self._on_drag_move)
 
-        self.state_lbl = tk.Label(bar, text="LISTENING", fg="#E2E8F0", bg="#111622", font=("Segoe UI", 9, "bold"), width=11, anchor="w")
+        self.state_lbl = tk.Label(bar, text="正在连接", fg="#E2E8F0", bg="#111622", font=("Segoe UI", 9, "bold"), width=11, anchor="w")
         self.state_lbl.pack(side="left", padx=(0, sp(6)))
         self.state_lbl.bind("<ButtonPress-1>", self._on_drag_start)
         self.state_lbl.bind("<B1-Motion>", self._on_drag_move)
@@ -413,7 +417,7 @@ class MiniSkydiveWindowsClient:
 
         self.mic_btn = tk.Button(
             bar,
-            text="🎙 Mic ON",
+            text="🎙 麦克风开",
             command=self._toggle_mic,
             bg="#1D4ED8",
             fg="#FFFFFF",
@@ -426,7 +430,7 @@ class MiniSkydiveWindowsClient:
 
         self.stop_btn = tk.Button(
             bar,
-            text="■ Stop",
+            text="■ 停止",
             command=self._on_stop_clicked,
             bg="#EF4444",
             fg="#FFFFFF",
@@ -517,8 +521,17 @@ class MiniSkydiveWindowsClient:
 
     def _apply_status_badge(self, lbl: str) -> None:
         self.status_label = lbl
-        self.state_lbl.configure(text=lbl.upper()[:12])
         low = lbl.lower()
+        # Translate display labels only; keep backend status values unchanged.
+        display_labels = {
+            "connecting": "正在连接", "listening": "正在监听",
+            "hearing": "正在聆听", "working": "正在执行",
+            "action": "执行操作", "thinking": "正在思考",
+            "planning": "正在规划", "search": "正在搜索",
+            "tool": "工具执行", "offline": "已离线",
+            "reconnecting": "正在重连", "paused": "已暂停", "idle": "空闲",
+        }
+        self.state_lbl.configure(text=display_labels.get(low, lbl[:12]))
         is_work = low in ("working", "action", "thinking", "planning", "search", "tool")
         if is_work:
             dot_col = "#38BDF8"
@@ -539,7 +552,7 @@ class MiniSkydiveWindowsClient:
     def _apply_live_state(self, on: bool, *, status_hint: str | None = None) -> None:
         self.live_on = bool(on)
         self.mic_btn.configure(
-            text="🎙 Mic ON" if self.live_on else "🔇 Mic OFF",
+            text="🎙 麦克风开" if self.live_on else "🔇 麦克风关",
             bg="#1D4ED8" if self.live_on else "#334155",
         )
         if status_hint and not self.task_active:
@@ -598,10 +611,10 @@ class MiniSkydiveWindowsClient:
             _NO_PROXY_OPENER.open(req2, timeout=3.0).read()
             return True, ""
         except Exception as exc:
-            err_msg = f"Saved locally, but local runtime is offline ({http_base}): {exc}"
+            err_msg = f"设置已保存到本机，但本地服务未连接（{http_base}）：{exc}"
             print(f"[WIN-SETTINGS] {err_msg}", flush=True)
             self.ui_queue.put(("status", "Offline"))
-            self.ui_queue.put(("say", f"Saved locally — local runtime is offline ({http_base}). Please relaunch MiniSkydive."))
+            self.ui_queue.put(("say", f"设置已保存，但本地服务未连接（{http_base}）。请重新启动 MiniSkydive。"))
             return False, err_msg
 
     def _open_settings_dialog(self) -> None:
@@ -628,7 +641,7 @@ class MiniSkydiveWindowsClient:
 
         sp = self._sp
         win = tk.Toplevel(self.root)
-        win.title("MiniSkydive Settings")
+        win.title("小李智能助手 · 模型与设备设置")
         win.configure(bg="#111622")
         win.attributes("-topmost", True)
         if callable(getattr(win, "resizable", None)):
@@ -645,7 +658,7 @@ class MiniSkydiveWindowsClient:
         llm_sec = cfg_data.get("llm") or {}
         asr_sec = cfg_data.get("asr") or {}
         dialect_var = tk.StringVar(value=str(llm_sec.get("dialect") or "deepseek"))
-        tk.Label(win, text="Protocol / API Mode", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
+        tk.Label(win, text="模型接口协议", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=sp(18), pady=(sp(10), sp(2)))
         dial_row = tk.Frame(win, bg="#111622")
         dial_row.pack(fill="x", padx=sp(18))
 
@@ -685,37 +698,37 @@ class MiniSkydiveWindowsClient:
                     url_e.delete(0, "end")
                     url_e.insert(0, "http://127.0.0.1:8000/v1")
 
-        tk.Radiobutton(dial_row, text="HTTP VLM", variable=dialect_var, value="deepseek", command=_on_dialect_selected, bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(dial_row, text="HTTP 视觉模型", variable=dialect_var, value="deepseek", command=_on_dialect_selected, bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
         tk.Radiobutton(dial_row, text="OpenAI Realtime", variable=dialect_var, value="openai_realtime", command=_on_dialect_selected, bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=sp(10))
         tk.Radiobutton(dial_row, text="Gemini Live", variable=dialect_var, value="gemini_live", command=_on_dialect_selected, bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
 
-        url_e = add_field("Vision LLM Base URL / Realtime WS URL", str(llm_sec.get("base_url") or cfg_data.get("url") or "http://127.0.0.1:8000/v1"))
-        mod_e = add_field("Vision / Realtime Model ID", str(llm_sec.get("model") or cfg_data.get("model") or ""))
-        key_e = add_field("Vision LLM API Key (leave blank to keep existing)", "", secret=True)
+        url_e = add_field("API 接口地址（HTTP / WebSocket）", str(llm_sec.get("base_url") or cfg_data.get("url") or "http://127.0.0.1:8000/v1"))
+        mod_e = add_field("模型 ID（Model）", str(llm_sec.get("model") or cfg_data.get("model") or ""))
+        key_e = add_field("API 密钥（留空保留现有密钥）", "", secret=True)
         asr_mode_var = tk.StringVar(value=str(asr_sec.get("mode") or "local"))
-        tk.Label(win, text="Speech Recognition (ASR)", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=18, pady=(10, 2))
+        tk.Label(win, text="语音识别方式（ASR）", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=18, pady=(10, 2))
         asr_row = tk.Frame(win, bg="#111622")
         asr_row.pack(fill="x", padx=18)
-        tk.Radiobutton(asr_row, text="Local", variable=asr_mode_var, value="local", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
-        tk.Radiobutton(asr_row, text="Remote ASR API", variable=asr_mode_var, value="http", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
-        asr_key_e = add_field("Remote ASR API Key (optional)", "", secret=True)
+        tk.Radiobutton(asr_row, text="本地离线识别", variable=asr_mode_var, value="local", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(asr_row, text="云端语音接口", variable=asr_mode_var, value="http", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
+        asr_key_e = add_field("云端语音 API 密钥（选填）", "", secret=True)
 
         tgt_var = tk.StringVar(value="android" if dev_data.get("configured_target") == "android" else "windows")
-        tk.Label(win, text="Control Target", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=18, pady=(10, 2))
+        tk.Label(win, text="控制设备", fg="#94A3B8", bg="#111622", font=("Segoe UI", 9, "bold"), anchor="w").pack(fill="x", padx=18, pady=(10, 2))
         tgt_row = tk.Frame(win, bg="#111622")
         tgt_row.pack(fill="x", padx=18)
-        tk.Radiobutton(tgt_row, text="🪟 Windows Desktop", variable=tgt_var, value="windows", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
-        tk.Radiobutton(tgt_row, text="📱 Android Phone (ADB)", variable=tgt_var, value="android", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
+        tk.Radiobutton(tgt_row, text="Windows 电脑", variable=tgt_var, value="windows", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(tgt_row, text="安卓手机（ADB）", variable=tgt_var, value="android", bg="#111622", fg="#F8FAFC", selectcolor="#1E293B").pack(side="left", padx=12)
 
         vcur_var = tk.StringVar(value="1" if self.virtual_cursor_enabled else "0")
         vcur_row = tk.Frame(win, bg="#111622")
         vcur_row.pack(fill="x", padx=sp(18), pady=(sp(6), 0))
-        tk.Radiobutton(vcur_row, text="↖ Virtual AI Cursor ON", variable=vcur_var, value="1", bg="#111622", fg="#38BDF8", selectcolor="#1E293B").pack(side="left")
-        tk.Radiobutton(vcur_row, text="Virtual Cursor OFF", variable=vcur_var, value="0", bg="#111622", fg="#94A3B8", selectcolor="#1E293B").pack(side="left", padx=12)
+        tk.Radiobutton(vcur_row, text="↖ 显示 AI 光标", variable=vcur_var, value="1", bg="#111622", fg="#38BDF8", selectcolor="#1E293B").pack(side="left")
+        tk.Radiobutton(vcur_row, text="隐藏 AI 光标", variable=vcur_var, value="0", bg="#111622", fg="#94A3B8", selectcolor="#1E293B").pack(side="left", padx=12)
 
         status_notice_lbl = tk.Label(
             win,
-            text="" if backend_reachable else f"⚠ Local runtime is offline ({http_base}). Settings will be saved locally until backend starts.",
+            text="" if backend_reachable else f"⚠ 本地服务未连接（{http_base}）。设置将保存在本机，待服务启动后生效。",
             fg="#FCA5A5",
             bg="#111622",
             font=("Segoe UI", 8, "bold"),
@@ -771,13 +784,13 @@ class MiniSkydiveWindowsClient:
                 win.destroy()
                 self._quit_app()
             else:
-                status_notice_lbl.configure(text="⚠ UAC elevation was cancelled or unavailable.")
+                status_notice_lbl.configure(text="⚠ 管理员权限请求已取消或不可用。")
 
-        tk.Button(btn_row, text="Open Web Mirror", command=lambda: webbrowser.open(f"{http_base}/console"), bg="#1E293B", fg="#E2E8F0", relief="flat", padx=sp(10), pady=sp(5)).pack(side="left")
+        tk.Button(btn_row, text="打开网页控制台", command=lambda: webbrowser.open(f"{http_base}/console"), bg="#1E293B", fg="#E2E8F0", relief="flat", padx=sp(10), pady=sp(5)).pack(side="left")
         if sys.platform == "win32" and not is_windows_admin_or_high_integrity():
-            tk.Button(btn_row, text="🛡 Restart as Admin", command=_restart_as_admin, bg="#334155", fg="#FDE047", relief="flat", padx=sp(10), pady=sp(5)).pack(side="left", padx=(sp(8), 0))
-        tk.Button(btn_row, text="Save & Apply", command=save_all, bg="#0284C7", fg="#FFFFFF", relief="flat", font=("Segoe UI", 9, "bold"), padx=sp(14), pady=sp(5)).pack(side="right")
-        tk.Button(btn_row, text="Close", command=win.destroy, bg="#1E293B", fg="#CBD5E1", relief="flat", padx=sp(10), pady=sp(5)).pack(side="right", padx=(0, sp(8)))
+            tk.Button(btn_row, text="🛡 管理员重启", command=_restart_as_admin, bg="#334155", fg="#FDE047", relief="flat", padx=sp(10), pady=sp(5)).pack(side="left", padx=(sp(8), 0))
+        tk.Button(btn_row, text="保存并应用", command=save_all, bg="#0284C7", fg="#FFFFFF", relief="flat", font=("Segoe UI", 9, "bold"), padx=sp(14), pady=sp(5)).pack(side="right")
+        tk.Button(btn_row, text="关闭", command=win.destroy, bg="#1E293B", fg="#CBD5E1", relief="flat", padx=sp(10), pady=sp(5)).pack(side="right", padx=(0, sp(8)))
 
         # Auto-fit dialog height/width after packing so High-DPI (125%–200%) never clips bottom buttons
         win.update_idletasks()
@@ -800,6 +813,9 @@ class MiniSkydiveWindowsClient:
         self._caption_expiry = 0.0
         self._cursor_item_ids.clear()
         self._cursor_expiry = 0.0
+        self._trace_ids.clear()
+        self._last_pointer_sample = None
+        self._render_operation_trace()
 
     def _clear_virtual_cursor(self) -> None:
         if self._cursor_item_ids:
@@ -857,6 +873,52 @@ class MiniSkydiveWindowsClient:
         ids = [l1, l2, l3, rid, tid]
         self._cursor_item_ids = ids
         self._ink_items.append((ids, self._cursor_expiry))
+
+    def _render_operation_trace(self) -> None:
+        for cid in self._trace_ids:
+            self.canvas.delete(cid)
+        self._trace_ids.clear()
+        if not self._trace_rows:
+            return
+        width = min(self._sp(360), max(150, self.screen_w - self._sp(24)))
+        x = self.screen_w - width - self._sp(12)
+        y = self._sp(16)
+        heading = self.canvas.create_text(
+            x + self._sp(10), y + self._sp(8), text="小李智能助手 · 实时操作记录",
+            font=("Segoe UI", 10, "bold"), fill="#67E8F9", anchor="nw")
+        body = self.canvas.create_text(
+            x + self._sp(10), y + self._sp(32), text="\n".join(self._trace_rows),
+            font=("Segoe UI", 9), fill="#F8FAFC", anchor="nw", width=width - self._sp(20))
+        bbox = self.canvas.bbox(body) or (x, y, x + width, y + self._sp(120))
+        bg = self.canvas.create_rectangle(
+            x, y, x + width, bbox[3] + self._sp(10), fill="#0F172A", outline="#38BDF8")
+        self.canvas.tag_lower(bg, heading)
+        self._trace_ids = [bg, heading, body]
+
+    def _record_operation_trace(self, data: dict[str, Any]) -> None:
+        verbs = {"move": "移动鼠标", "click": "点击", "double_click": "双击",
+                 "right_click": "右键点击", "drag": "拖动", "scroll": "滚动",
+                 "mouse_down": "按下鼠标", "mouse_up": "松开鼠标",
+                 "type": "输入文字（内容隐藏）", "press": "按键", "hotkey": "快捷键",
+                 "open_app": "直接启动应用", "open_url": "直接打开网址",
+                 "run_bash": "后台命令工具", "recall_history": "历史记录工具",
+                 "wait": "等待", "done": "完成", "stroke": "绘制", "circle": "画圆",
+                 "ellipse": "画椭圆", "pen": "屏幕标注", "marker": "高亮标注",
+                 "caption": "显示字幕", "label": "显示标签", "clear": "清除标注"}
+        phases = {"started": "执行中", "finished": "已完成", "failed": "失败",
+                  "blocked": "已阻止", "interrupted": "已中断"}
+        verb = str(data.get("verb", ""))
+        phase = str(data.get("phase", ""))
+        args = data.get("args") or {}
+        coords = ""
+        if "x" in args and "y" in args:
+            coords = f" ({args['x']}, {args['y']})"
+        elif all(k in args for k in ("x1", "y1", "x2", "y2")):
+            coords = f" ({args['x1']},{args['y1']}) → ({args['x2']},{args['y2']})"
+        row = f"{time.strftime('%H:%M:%S')}  {phases.get(phase, phase)} · {verbs.get(verb, verb)}{coords}"
+        self._trace_rows.append(row)
+        self._trace_rows = self._trace_rows[-8:]
+        self._render_operation_trace()
 
     def _show_caption(self, text: str, ttl_ms: int = 6500) -> None:
         for cid in self._caption_ids:
@@ -970,6 +1032,17 @@ class MiniSkydiveWindowsClient:
                     self._apply_live_state(bool(payload.get("on", False)), status_hint=payload.get("status_hint"))
                 else:
                     self._apply_live_state(bool(payload), status_hint="Listening" if payload else "Paused")
+            elif kind == "operation_trace":
+                self._record_operation_trace(payload)
+            elif kind == "pointer_start":
+                self._last_pointer_sample = None
+            elif kind == "pointer_sample":
+                px, py = int(payload[0]), int(payload[1])
+                prev = self._last_pointer_sample
+                self._last_pointer_sample = (px, py)
+                if prev is not None and prev != (px, py):
+                    item = self.canvas.create_line(prev[0], prev[1], px, py, fill="#22D3EE", width=3)
+                    self._ink_items.append(([item], now + 1.5))
             elif kind == "ink":
                 self._apply_ink(payload)
             elif kind == "say":
@@ -1271,6 +1344,8 @@ class MiniSkydiveWindowsClient:
                                 t_txt = str(d.get("text") or "").strip()
                                 if t_txt:
                                     self.ui_queue.put(("say", f"🎙 {t_txt}"))
+                            elif etype == "operation.trace":
+                                self.ui_queue.put(("operation_trace", d))
                             elif etype == "ink.draw":
                                 self.ui_queue.put(("ink", d))
                             elif etype == "say":
@@ -1328,10 +1403,11 @@ class MiniSkydiveWindowsClient:
                                             rx = int(float(tgt.get("x", 0)) / f_ref.width * self.screen_w)
                                             ry = int(float(tgt.get("y", 0)) / f_ref.height * self.screen_h)
                                             self.ui_queue.put(("cursor", (rx, ry, parsed.verb)))
-                                            if parsed.verb in ("click", "double_click", "right_click", "drag"):
-                                                self.ui_queue.put(("ripple", (rx, ry)))
+                                        self.ui_queue.put(("pointer_start", None))
                                         res = await self.executor.execute(parsed, latest_sent_frame["frame"])
                                         ok, err = res.ok, res.error
+                                        if ok and tgt and f_ref and f_ref.width > 0 and parsed.verb in ("click", "double_click", "right_click", "drag"):
+                                            self.ui_queue.put(("ripple", (rx, ry)))
                                         if not ok and err and "Windows UIPI" in str(err):
                                             self.ui_queue.put(("say", "⚠ 目标窗口为管理员权限（Windows UIPI 拦截），请人工接管或在 ⚙ 设置中点击「Restart as Admin」。"))
                                     exec_ms = round((time.perf_counter() - t_exec0) * 1000.0, 1)

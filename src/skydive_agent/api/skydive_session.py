@@ -327,6 +327,29 @@ class _SkydiveWireExecutor:
         return ex
 
     async def execute(self, cmd: ActionCommand, frame: ScreenFrame | None) -> ActionResult:
+        # Report actual Windows dispatch and result, including realtime commands,
+        # without exposing typed secrets.
+        if self._session._resolved_target() != "windows" or cmd.verb.lower() in ("noop", "say", "escalate"):
+            return await self._execute_impl(cmd, frame)
+        verb = cmd.verb.lower()
+        visible_args = {k: v for k, v in cmd.args.items()
+                        if k in ("x", "y", "x1", "y1", "x2", "y2", "dx", "dy", "ms", "button")}
+        await self._session.emit("operation.trace", phase="started", verb=verb, args=visible_args)
+        if verb in ("open_app", "open_url"):
+            result = ActionResult(command=cmd, ok=False, elapsed_ms=0.0,
+                                  error="Windows foreground mode: use visible desktop/taskbar/Start menu or browser UI; direct background launch is disabled.")
+            await self._session.emit("operation.trace", phase="blocked", verb=verb, args=visible_args)
+            return result
+        try:
+            result = await self._execute_impl(cmd, frame)
+        except BaseException:
+            await self._session.emit("operation.trace", phase="interrupted", verb=verb, args=visible_args)
+            raise
+        await self._session.emit("operation.trace", phase="finished" if result.ok else "failed",
+                                 verb=verb, args=visible_args)
+        return result
+
+    async def _execute_impl(self, cmd: ActionCommand, frame: ScreenFrame | None) -> ActionResult:
         t0 = time.perf_counter()
         verb = cmd.verb.lower()
 
@@ -914,8 +937,12 @@ class SkydiveAppSession:
             elif ev.type == "reflection.started":
                 await self.set_label("Working", detail="Planning")
             elif ev.type == "history.recalling":
+                if self._resolved_target() == "windows":
+                    await self.emit("operation.trace", phase="started", verb="recall_history")
                 await self.set_label("Working", detail="Search")
             elif ev.type == "history.recalled":
+                if self._resolved_target() == "windows":
+                    await self.emit("operation.trace", phase="finished", verb="recall_history")
                 print(
                     f"[RECALL step={ev.data.get('step')}] range={ev.data.get('range')} "
                     f"lines={ev.data.get('matched_lines')} frames={ev.data.get('attached_frames')}",
@@ -923,6 +950,9 @@ class SkydiveAppSession:
                 )
                 self.append_task_note(f"Memory recall ({ev.data.get('range')}, {ev.data.get('attached_frames')} frames)")
                 await self.set_label("Working", detail="Planning")
+            elif ev.type == "bash.blocked.foreground":
+                if self._resolved_target() == "windows":
+                    await self.emit("operation.trace", phase="blocked", verb="run_bash")
             elif ev.type == "bash.started":
                 await self.set_label("Working", detail="Tool")
             elif ev.type == "bash.result":

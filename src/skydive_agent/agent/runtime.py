@@ -634,6 +634,8 @@ class SkyDiveRuntime:
 
         # 1. Immediate overlay clear or app/site open.
         instant_cmd = match_instant_partial_prep(text) if allow_instant_match else None
+        if self._resolved_target() == "windows" and instant_cmd is not None and instant_cmd.verb in ("open_app", "open_url"):
+            instant_cmd = None  # Let the visual model navigate the foreground instead.
         if instant_cmd is not None:
             sig = instant_cmd.raw.lower()
             if sig in self._early_instant_history:
@@ -1635,6 +1637,9 @@ class SkyDiveRuntime:
                             if (recall_req is None and self.cfg.agent.allow_slow_bash)
                             else None
                         )
+                        if bash_cmd is not None and self._resolved_target() == "windows":
+                            await self._emit("bash.blocked.foreground", step=step)
+                            break  # Do not execute hidden shell commands in Windows foreground mode.
                         if recall_req is None and bash_cmd is None:
                             break
                         tool_rounds += 1

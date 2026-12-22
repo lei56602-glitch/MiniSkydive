@@ -210,6 +210,37 @@ class _FakeWin32Env:
         self.windll = SimpleNamespace(user32=User32(), gdi32=Gdi32(), shcore=Shcore())
 
 
+
+def test_real_pointer_glides_before_click(monkeypatch):
+    fake = _FakeWin32Env(640, 360)
+    monkeypatch.setattr(win_mod, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ctypes, "windll", fake.windll, raising=False)
+    monkeypatch.setattr(win_mod, "check_windows_uipi_target", lambda *_a: (True, ""))
+    delays = []
+    monkeypatch.setattr(win_mod.time, "sleep", delays.append)
+
+    def get_cursor_pos(ptr):
+        point = ctypes.cast(ptr, ctypes.POINTER(win_mod._POINT)).contents
+        point.x, point.y = 20, 30
+        return 1
+
+    monkeypatch.setattr(fake.windll.user32, "GetCursorPos", get_cursor_pos, raising=False)
+    cmd = parse_action_line("click 500 250")
+    assert cmd is not None
+    WindowsExecutor(coord_space="pixel")._exec_win32_sync(cmd, None)
+
+    events = fake.sent_inputs
+    move_events = [e for e in events if e["flags"] & win_mod.MOUSEEVENTF_MOVE]
+    assert len(move_events) >= 6
+    assert len({(e["dx"], e["dy"]) for e in move_events}) >= 6
+    expected = win_mod.normalize_to_win32_absolute(500, 250, (0, 0, 640, 360))
+    assert (move_events[-1]["dx"], move_events[-1]["dy"]) == expected
+    assert events[-2]["flags"] == MOUSEEVENTF_LEFTDOWN
+    assert events[-1]["flags"] == MOUSEEVENTF_LEFTUP
+    assert events[-3] is move_events[-1]
+    assert 0.1 <= sum(delays) <= 0.8
+
+
 def test_strict_win32_gdi_capture_sendinput_and_esc_monitor(monkeypatch):
     fake = _FakeWin32Env(640, 360)
     monkeypatch.setattr(win_mod, "sys", SimpleNamespace(platform="win32"))
@@ -548,7 +579,7 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
             win_client._ui_tick()
             if win_client.stop_btn.packed:
                 saw_working_stop_btn = True
-            if llm.calls >= 2 and win_client.state_lbl.kw.get("text") == "LISTENING" and len(tk_rec.created_items) >= 4:
+            if llm.calls >= 2 and win_client.state_lbl.kw.get("text") == "正在监听" and len(tk_rec.created_items) >= 4:
                 break
             time.sleep(0.04)
 
@@ -583,7 +614,7 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
         win_client._open_settings_dialog()
         # Last 2 entries created in dialog are url_e, mod_e, key_e, asr_key_e => entries[1]=url, entries[2]=model
         tk_rec.entries[2].insert(0, "win11-verified-model")
-        tk_rec.buttons_by_text["Save & Apply"].kw["command"]()
+        tk_rec.buttons_by_text["保存并应用"].kw["command"]()
         assert rt.cfg.llm.model == "win11-verified-model"
     finally:
         win_client.stop_flag.set()
@@ -696,8 +727,8 @@ def test_ascii_token_position42_sanitization_and_windows_hidpi_layout(monkeypatc
     hidpi_tk = HiDpiTk()
     wc = miniskydive_win.MiniSkydiveWindowsClient("ws://127.0.0.1:8790/v1/session", tk_module=hidpi_tk)
     assert wc.dpi_scale == 1.75
-    # Outside-in right-pack order MUST put '✕' at far right, then '⚙', then '🎙 Mic ON'
-    assert right_packed_order[:3] == ["✕", "⚙", "🎙 Mic ON"]
+    # Outside-in right-pack order MUST put '✕' at far right, then '⚙', then '🎙 麦克风开'
+    assert right_packed_order[:3] == ["✕", "⚙", "🎙 麦克风开"]
 
     bar_wh = geometries["bar"].split("+")[0]
     bar_w, bar_h = (int(x) for x in bar_wh.split("x"))
