@@ -548,7 +548,7 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
             win_client._ui_tick()
             if win_client.stop_btn.packed:
                 saw_working_stop_btn = True
-            if llm.calls >= 2 and win_client.state_lbl.kw.get("text") == "LISTENING" and len(tk_rec.created_items) >= 4:
+            if llm.calls >= 2 and win_client.state_lbl.kw.get("text") == "正在监听" and len(tk_rec.created_items) >= 4:
                 break
             time.sleep(0.04)
 
@@ -583,7 +583,7 @@ def test_strict_miniskydive_windows_client_live_websocket_e2e(tmp_path, monkeypa
         win_client._open_settings_dialog()
         # Last 2 entries created in dialog are url_e, mod_e, key_e, asr_key_e => entries[1]=url, entries[2]=model
         tk_rec.entries[2].insert(0, "win11-verified-model")
-        tk_rec.buttons_by_text["Save & Apply"].kw["command"]()
+        tk_rec.buttons_by_text["保存并应用"].kw["command"]()
         assert rt.cfg.llm.model == "win11-verified-model"
     finally:
         win_client.stop_flag.set()
@@ -696,8 +696,8 @@ def test_ascii_token_position42_sanitization_and_windows_hidpi_layout(monkeypatc
     hidpi_tk = HiDpiTk()
     wc = miniskydive_win.MiniSkydiveWindowsClient("ws://127.0.0.1:8790/v1/session", tk_module=hidpi_tk)
     assert wc.dpi_scale == 1.75
-    # Outside-in right-pack order MUST put '✕' at far right, then '⚙', then '🎙 Mic ON'
-    assert right_packed_order[:3] == ["✕", "⚙", "🎙 Mic ON"]
+    # Outside-in right-pack order MUST put '✕' at far right, then '⚙', then '🎙 麦克风开'
+    assert right_packed_order[:3] == ["✕", "⚙", "🎙 麦克风开"]
 
     bar_wh = geometries["bar"].split("+")[0]
     bar_w, bar_h = (int(x) for x in bar_wh.split("x"))
