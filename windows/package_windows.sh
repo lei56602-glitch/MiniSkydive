@@ -19,6 +19,8 @@ mkdir -p "$PKG/assets" "$PKG/models" "$PKG/runtime" "$PKG/windows"
 
 # Copy clean source & config (strictly excluding .env.local, runs, caches)
 cp "$ROOT/pyproject.toml" "$PKG/pyproject.toml"
+cp "$ROOT/README.md" "$PKG/README.md"
+cp "$ROOT/LICENSE" "$PKG/LICENSE"
 cp "$ROOT/config.toml" "$PKG/config.toml"
 rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' --exclude '*.egg-info' --exclude '.DS_Store' \
   "$ROOT/src" "$PKG/"
