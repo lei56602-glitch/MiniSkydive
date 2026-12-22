@@ -737,6 +737,15 @@ class WindowsExecutor:
     def __init__(self, *, app_open_wait_ms: int = 200, coord_space: str = "pixel") -> None:
         self.app_open_wait_ms = app_open_wait_ms
         self.coord_space = coord_space
+        self.pointer_observer = None  # Optional desktop-only trace callback.
+
+    def _report_pointer(self) -> None:
+        if self.pointer_observer is None:
+            return
+        point = _POINT()
+        get_cursor = getattr(ctypes.windll.user32, "GetCursorPos", None)
+        if get_cursor is not None and get_cursor(ctypes.byref(point)):
+            self.pointer_observer(int(point.x), int(point.y))
 
     def _send_inputs(self, items: list[_INPUT]) -> None:
         if not items or sys.platform != "win32":
@@ -816,6 +825,7 @@ class WindowsExecutor:
         def send_position(x: int, y: int) -> None:
             ax, ay = normalize_to_win32_absolute(x, y, bounds)
             self._send_inputs([self._mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
+            self._report_pointer()
 
         point = _POINT()
         user32 = ctypes.windll.user32
@@ -826,6 +836,7 @@ class WindowsExecutor:
             return
 
         start_x, start_y = int(point.x), int(point.y)
+        self._report_pointer()
         distance = math.hypot(px - start_x, py - start_y)
         if distance <= 2:
             send_position(px, py)
@@ -911,6 +922,7 @@ class WindowsExecutor:
                     iy = int(round(y1 + (y2 - y1) * t))
                     ax, ay = normalize_to_win32_absolute(ix, iy, vbounds)
                     self._send_inputs([self._mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
+                    self._report_pointer()
                     time.sleep(0.01)
             finally:
                 self._send_inputs([self._mouse_input(MOUSEEVENTF_LEFTUP)])
@@ -950,6 +962,7 @@ class WindowsExecutor:
                     for fx, fy in pts[1:]:
                         ax, ay = normalize_to_win32_absolute(int(round(fx)), int(round(fy)), vbounds)
                         self._send_inputs([self._mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
+                        self._report_pointer()
                         time.sleep(0.006)
                 finally:
                     self._send_inputs([self._mouse_input(MOUSEEVENTF_LEFTUP)])
