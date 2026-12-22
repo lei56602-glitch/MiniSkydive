@@ -810,8 +810,39 @@ class WindowsExecutor:
         return events
 
     def _move_abs(self, px: int, py: int) -> None:
-        ax, ay = normalize_to_win32_absolute(px, py, get_windows_virtual_bounds())
-        self._send_inputs([self._mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
+        """Move the real Windows pointer visibly before the existing action."""
+        bounds = get_windows_virtual_bounds()
+
+        def send_position(x: int, y: int) -> None:
+            ax, ay = normalize_to_win32_absolute(x, y, bounds)
+            self._send_inputs([self._mouse_input(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay)])
+
+        point = _POINT()
+        user32 = ctypes.windll.user32
+        get_cursor = getattr(user32, "GetCursorPos", None)
+        if get_cursor is None or not get_cursor(ctypes.byref(point)):
+            # Preserve the existing movement path if cursor position is unavailable.
+            send_position(px, py)
+            return
+
+        start_x, start_y = int(point.x), int(point.y)
+        distance = math.hypot(px - start_x, py - start_y)
+        if distance <= 2:
+            send_position(px, py)
+            return
+
+        # A short, bounded ease-in/ease-out animation is visible on screen.
+        # This runs in the existing executor worker, not the GUI event loop.
+        duration = min(0.65, max(0.12, distance / 1800.0))
+        steps = max(6, math.ceil(duration * 60))
+        for i in range(1, steps + 1):
+            t = i / steps
+            eased = t * t * (3.0 - 2.0 * t)
+            x = round(start_x + (px - start_x) * eased)
+            y = round(start_y + (py - start_y) * eased)
+            send_position(x, y)
+            if i < steps:
+                time.sleep(duration / steps)
 
     def _exec_win32_sync(self, cmd: ActionCommand, frame: ScreenFrame | None) -> None:
         enable_windows_dpi_awareness()
@@ -836,7 +867,8 @@ class WindowsExecutor:
             px, py = _pt(cmd.args["x"], cmd.args["y"])
             _guard_uipi(px, py)
             self._move_abs(px, py)
-            time.sleep(0.01)
+            time.sleep(0.07)
+            _guard_uipi(px, py)
             btn = "right" if verb == "right_click" else str(cmd.args.get("button", "left")).lower()
             if btn == "right":
                 down_f, up_f = MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP
