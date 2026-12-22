@@ -327,6 +327,7 @@ class MiniSkydiveWindowsClient:
         self.task_active = False
         self.status_label = "Connecting"
         self.executor = WindowsExecutor(coord_space="pixel")
+        self.executor.pointer_observer = lambda x, y: self.ui_queue.put(("pointer_sample", (x, y)))
 
         _, _, self.screen_w, self.screen_h = get_windows_primary_bounds()
         self.root = self.tk.Tk()
@@ -351,6 +352,7 @@ class MiniSkydiveWindowsClient:
         self._cursor_expiry: float = 0.0
         self._trace_rows: list[str] = []
         self._trace_ids: list[int] = []
+        self._last_pointer_sample: tuple[int, int] | None = None
 
     def _sp(self, px: int) -> int:
         return max(1, int(round(px * self.dpi_scale)))
@@ -812,6 +814,7 @@ class MiniSkydiveWindowsClient:
         self._cursor_item_ids.clear()
         self._cursor_expiry = 0.0
         self._trace_ids.clear()
+        self._last_pointer_sample = None
         self._render_operation_trace()
 
     def _clear_virtual_cursor(self) -> None:
@@ -1031,6 +1034,15 @@ class MiniSkydiveWindowsClient:
                     self._apply_live_state(bool(payload), status_hint="Listening" if payload else "Paused")
             elif kind == "operation_trace":
                 self._record_operation_trace(payload)
+            elif kind == "pointer_start":
+                self._last_pointer_sample = None
+            elif kind == "pointer_sample":
+                px, py = int(payload[0]), int(payload[1])
+                prev = self._last_pointer_sample
+                self._last_pointer_sample = (px, py)
+                if prev is not None and prev != (px, py):
+                    item = self.canvas.create_line(prev[0], prev[1], px, py, fill="#22D3EE", width=3)
+                    self._ink_items.append(([item], now + 1.5))
             elif kind == "ink":
                 self._apply_ink(payload)
             elif kind == "say":
@@ -1391,6 +1403,7 @@ class MiniSkydiveWindowsClient:
                                             rx = int(float(tgt.get("x", 0)) / f_ref.width * self.screen_w)
                                             ry = int(float(tgt.get("y", 0)) / f_ref.height * self.screen_h)
                                             self.ui_queue.put(("cursor", (rx, ry, parsed.verb)))
+                                        self.ui_queue.put(("pointer_start", None))
                                         res = await self.executor.execute(parsed, latest_sent_frame["frame"])
                                         ok, err = res.ok, res.error
                                         if ok and tgt and f_ref and f_ref.width > 0 and parsed.verb in ("click", "double_click", "right_click", "drag"):
