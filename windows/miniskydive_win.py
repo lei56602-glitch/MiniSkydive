@@ -349,6 +349,8 @@ class MiniSkydiveWindowsClient:
         self._cursor_target: tuple[float, float] = self._cursor_pos
         self._cursor_verb: str = "move"
         self._cursor_expiry: float = 0.0
+        self._trace_rows: list[str] = []
+        self._trace_ids: list[int] = []
 
     def _sp(self, px: int) -> int:
         return max(1, int(round(px * self.dpi_scale)))
@@ -809,6 +811,8 @@ class MiniSkydiveWindowsClient:
         self._caption_expiry = 0.0
         self._cursor_item_ids.clear()
         self._cursor_expiry = 0.0
+        self._trace_ids.clear()
+        self._render_operation_trace()
 
     def _clear_virtual_cursor(self) -> None:
         if self._cursor_item_ids:
@@ -866,6 +870,52 @@ class MiniSkydiveWindowsClient:
         ids = [l1, l2, l3, rid, tid]
         self._cursor_item_ids = ids
         self._ink_items.append((ids, self._cursor_expiry))
+
+    def _render_operation_trace(self) -> None:
+        for cid in self._trace_ids:
+            self.canvas.delete(cid)
+        self._trace_ids.clear()
+        if not self._trace_rows:
+            return
+        width = min(self._sp(360), max(150, self.screen_w - self._sp(24)))
+        x = self.screen_w - width - self._sp(12)
+        y = self._sp(16)
+        heading = self.canvas.create_text(
+            x + self._sp(10), y + self._sp(8), text="小李智能助手 · 实时操作记录",
+            font=("Segoe UI", 10, "bold"), fill="#67E8F9", anchor="nw")
+        body = self.canvas.create_text(
+            x + self._sp(10), y + self._sp(32), text="\n".join(self._trace_rows),
+            font=("Segoe UI", 9), fill="#F8FAFC", anchor="nw", width=width - self._sp(20))
+        bbox = self.canvas.bbox(body) or (x, y, x + width, y + self._sp(120))
+        bg = self.canvas.create_rectangle(
+            x, y, x + width, bbox[3] + self._sp(10), fill="#0F172A", outline="#38BDF8")
+        self.canvas.tag_lower(bg, heading)
+        self._trace_ids = [bg, heading, body]
+
+    def _record_operation_trace(self, data: dict[str, Any]) -> None:
+        verbs = {"move": "移动鼠标", "click": "点击", "double_click": "双击",
+                 "right_click": "右键点击", "drag": "拖动", "scroll": "滚动",
+                 "mouse_down": "按下鼠标", "mouse_up": "松开鼠标",
+                 "type": "输入文字（内容隐藏）", "press": "按键", "hotkey": "快捷键",
+                 "open_app": "直接启动应用", "open_url": "直接打开网址",
+                 "run_bash": "后台命令工具", "recall_history": "历史记录工具",
+                 "wait": "等待", "done": "完成", "stroke": "绘制", "circle": "画圆",
+                 "ellipse": "画椭圆", "pen": "屏幕标注", "marker": "高亮标注",
+                 "caption": "显示字幕", "label": "显示标签", "clear": "清除标注"}
+        phases = {"started": "执行中", "finished": "已完成", "failed": "失败",
+                  "blocked": "已阻止", "interrupted": "已中断"}
+        verb = str(data.get("verb", ""))
+        phase = str(data.get("phase", ""))
+        args = data.get("args") or {}
+        coords = ""
+        if "x" in args and "y" in args:
+            coords = f" ({args['x']}, {args['y']})"
+        elif all(k in args for k in ("x1", "y1", "x2", "y2")):
+            coords = f" ({args['x1']},{args['y1']}) → ({args['x2']},{args['y2']})"
+        row = f"{time.strftime('%H:%M:%S')}  {phases.get(phase, phase)} · {verbs.get(verb, verb)}{coords}"
+        self._trace_rows.append(row)
+        self._trace_rows = self._trace_rows[-8:]
+        self._render_operation_trace()
 
     def _show_caption(self, text: str, ttl_ms: int = 6500) -> None:
         for cid in self._caption_ids:
@@ -979,6 +1029,8 @@ class MiniSkydiveWindowsClient:
                     self._apply_live_state(bool(payload.get("on", False)), status_hint=payload.get("status_hint"))
                 else:
                     self._apply_live_state(bool(payload), status_hint="Listening" if payload else "Paused")
+            elif kind == "operation_trace":
+                self._record_operation_trace(payload)
             elif kind == "ink":
                 self._apply_ink(payload)
             elif kind == "say":
@@ -1280,6 +1332,8 @@ class MiniSkydiveWindowsClient:
                                 t_txt = str(d.get("text") or "").strip()
                                 if t_txt:
                                     self.ui_queue.put(("say", f"🎙 {t_txt}"))
+                            elif etype == "operation.trace":
+                                self.ui_queue.put(("operation_trace", d))
                             elif etype == "ink.draw":
                                 self.ui_queue.put(("ink", d))
                             elif etype == "say":
@@ -1337,10 +1391,10 @@ class MiniSkydiveWindowsClient:
                                             rx = int(float(tgt.get("x", 0)) / f_ref.width * self.screen_w)
                                             ry = int(float(tgt.get("y", 0)) / f_ref.height * self.screen_h)
                                             self.ui_queue.put(("cursor", (rx, ry, parsed.verb)))
-                                            if parsed.verb in ("click", "double_click", "right_click", "drag"):
-                                                self.ui_queue.put(("ripple", (rx, ry)))
                                         res = await self.executor.execute(parsed, latest_sent_frame["frame"])
                                         ok, err = res.ok, res.error
+                                        if ok and tgt and f_ref and f_ref.width > 0 and parsed.verb in ("click", "double_click", "right_click", "drag"):
+                                            self.ui_queue.put(("ripple", (rx, ry)))
                                         if not ok and err and "Windows UIPI" in str(err):
                                             self.ui_queue.put(("say", "⚠ 目标窗口为管理员权限（Windows UIPI 拦截），请人工接管或在 ⚙ 设置中点击「Restart as Admin」。"))
                                     exec_ms = round((time.perf_counter() - t_exec0) * 1000.0, 1)
