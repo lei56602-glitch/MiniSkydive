@@ -210,6 +210,37 @@ class _FakeWin32Env:
         self.windll = SimpleNamespace(user32=User32(), gdi32=Gdi32(), shcore=Shcore())
 
 
+
+def test_real_pointer_glides_before_click(monkeypatch):
+    fake = _FakeWin32Env(640, 360)
+    monkeypatch.setattr(win_mod, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(ctypes, "windll", fake.windll, raising=False)
+    monkeypatch.setattr(win_mod, "check_windows_uipi_target", lambda *_a: (True, ""))
+    delays = []
+    monkeypatch.setattr(win_mod.time, "sleep", delays.append)
+
+    def get_cursor_pos(ptr):
+        point = ctypes.cast(ptr, ctypes.POINTER(win_mod._POINT)).contents
+        point.x, point.y = 20, 30
+        return 1
+
+    monkeypatch.setattr(fake.windll.user32, "GetCursorPos", get_cursor_pos, raising=False)
+    cmd = parse_action_line("click 500 250")
+    assert cmd is not None
+    WindowsExecutor(coord_space="pixel")._exec_win32_sync(cmd, None)
+
+    events = fake.sent_inputs
+    move_events = [e for e in events if e["flags"] & win_mod.MOUSEEVENTF_MOVE]
+    assert len(move_events) >= 6
+    assert len({(e["dx"], e["dy"]) for e in move_events}) >= 6
+    expected = win_mod.normalize_to_win32_absolute(500, 250, (0, 0, 640, 360))
+    assert (move_events[-1]["dx"], move_events[-1]["dy"]) == expected
+    assert events[-2]["flags"] == MOUSEEVENTF_LEFTDOWN
+    assert events[-1]["flags"] == MOUSEEVENTF_LEFTUP
+    assert events[-3] is move_events[-1]
+    assert 0.1 <= sum(delays) <= 0.8
+
+
 def test_strict_win32_gdi_capture_sendinput_and_esc_monitor(monkeypatch):
     fake = _FakeWin32Env(640, 360)
     monkeypatch.setattr(win_mod, "sys", SimpleNamespace(platform="win32"))
